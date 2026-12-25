@@ -1,0 +1,21 @@
+# Binaires compilés (important sur Windows pour ne pas commiter les .exe)
+/gobacktest
+*.exe
+*.out
+*.test
+
+# Fichiers de test
+coverage.out
+coverage.html
+
+# Bases SQLite et les rapports
+*.db
+*.db-journal
+*.db-wal
+report.html
+
+# pour kes fichiers systeme
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
