@@ -15,7 +15,7 @@ import (
 
 const dateLayout = "2006-01-02"
 
-// lit un fichier OHLCV au format CSV et renvoie les bougies triées par date croissante
+// LoadCSV ouvre un fichier CSV local et délègue son analyse à ParseCSV.
 func LoadCSV(path string) ([]model.Candle, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -23,18 +23,24 @@ func LoadCSV(path string) ([]model.Candle, error) {
 	}
 	defer file.Close()
 
-	reader := csv.NewReader(file)
+	return ParseCSV(file)
+}
 
-	// Lire et ignorer la ligne d'en-tête (Date,Open,High,Low,Close,Volume)
-	_, err = reader.Read()
+// ParseCSV lit des bougies OHLCV depuis n'importe quel flux (fichier local, HTTP, mémoire)
+// et les renvoie triées par date croissante.
+func ParseCSV(r io.Reader) ([]model.Candle, error) {
+	reader := csv.NewReader(r)
 
-	// On vérifie s'il y a eu un problème pendant cette lecture
+	header, err := reader.Read()
 	if err != nil {
 		return nil, fmt.Errorf("lecture de l'en-tête CSV : %w", err)
 	}
+	if len(header) < 6 {
+		return nil, fmt.Errorf("en-tête CSV invalide : 6 colonnes attendues, %d trouvées", len(header))
+	}
 
 	var candles []model.Candle
-	lineNum := 1 // L'en tête est la ligne 1
+	lineNum := 1
 
 	for {
 		record, err := reader.Read()
@@ -56,17 +62,11 @@ func LoadCSV(path string) ([]model.Candle, error) {
 		candles = append(candles, candle)
 	}
 
-	// Garantir l'ordre chronologique croissant
 	slices.SortFunc(candles, compareByDate)
-
 	return candles, nil
-}
-func compareByDate(a, b model.Candle) int {
-	return a.Date.Compare(b.Date)
 }
 
 func parseCandleRecord(record []string) (model.Candle, error) {
-	//supprime les espaces et tabumations
 	date, err := time.Parse(dateLayout, strings.TrimSpace(record[0]))
 	if err != nil {
 		return model.Candle{}, fmt.Errorf("date invalide %q : %w", record[0], err)
@@ -105,4 +105,8 @@ func parseCandleRecord(record []string) (model.Candle, error) {
 		Close:  closePrice,
 		Volume: volume,
 	}, nil
+}
+
+func compareByDate(a, b model.Candle) int {
+	return a.Date.Compare(b.Date)
 }

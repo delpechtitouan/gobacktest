@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GoBacktest — {{.Symbol}} ({{.StrategyName}})</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.6rem; }
+    .subtitle { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card-value { font-size: 1.5rem; font-weight: 700; margin-top: 6px; }
+    .card-sub { color: var(--muted); font-size: 0.82rem; margin-top: 4px; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .chart-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 20px;
+    }
+    .chart-card h2 { margin: 0 0 12px 0; font-size: 1.05rem; color: var(--text); }
+    .chart-box { position: relative; height: 340px; }
+    .chart-box.small { height: 210px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: right;
+      border-bottom: 1px solid var(--border);
+    }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+    }
+    .badge-buy { background: rgba(34, 197, 94, 0.15); color: var(--green); }
+    .badge-sell { background: rgba(239, 68, 68, 0.15); color: var(--red); }
+    .table-wrap { max-height: 360px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>GoBacktest — {{.Symbol}} · {{.StrategyName}}</h1>
+        <div class="subtitle">
+          Période : {{.StartDate}} → {{.EndDate}} ({{.CandleCount}} séances) ·
+          Frais : {{printf "%.2f" .FeeRatePct}}% · Slippage : {{printf "%.2f" .SlippagePct}}%
+        </div>
+      </div>
+      <div class="subtitle">Généré le {{.GeneratedAt}}</div>
+    </header>
+
+    <section class="grid" id="kpi-cards"></section>
+
+    <section class="chart-card">
+      <h2>Courbe de capital — Stratégie vs Buy &amp; Hold</h2>
+      <div class="chart-box"><canvas id="equityChart"></canvas></div>
+    </section>
+
+    <section class="chart-card">
+      <h2>Drawdown (%) — Chutes depuis le dernier sommet</h2>
+      <div class="chart-box small"><canvas id="drawdownChart"></canvas></div>
+    </section>
+
+    <section class="chart-card">
+      <h2>Comparatif détaillé</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Stratégie</th>
+            <th>Capital final</th>
+            <th>Perf totale</th>
+            <th>CAGR</th>
+            <th>Max Drawdown</th>
+            <th>Volatilité</th>
+            <th>Sharpe</th>
+            <th>Trades</th>
+            <th>Win Rate</th>
+            <th>Frais</th>
+          </tr>
+        </thead>
+        <tbody id="comparison-body"></tbody>
+      </table>
+    </section>
+
+    <section class="chart-card">
+      <h2>Journal des ordres ({{.TradeCount}})</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Sens</th>
+              <th>Quantité</th>
+              <th>Prix exécuté</th>
+              <th>Frais</th>
+            </tr>
+          </thead>
+          <tbody id="trades-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const data = {{.DataJSON}};
+
+    const fmtMoney = (v) => v.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const fmtPct = (v, signed = true) => `${signed && v > 0 ? '+' : ''}${v.toFixed(2)}%`;
+
+    const s = data.strategyReport;
+    const b = data.benchmarkReport;
+
+    const kpis = [
+      { label: 'Capital final', value: fmtMoney(s.finalEquity), sub: `Initial : ${fmtMoney(s.initialCapital)}`, cls: s.totalReturnPct >= 0 ? 'pos' : 'neg' },
+      { label: 'Performance totale', value: fmtPct(s.totalReturnPct), sub: `Buy & Hold : ${fmtPct(b.totalReturnPct)}`, cls: s.totalReturnPct >= 0 ? 'pos' : 'neg' },
+      { label: 'CAGR (annualisé)', value: fmtPct(s.cagrPct), sub: `Buy & Hold : ${fmtPct(b.cagrPct)}`, cls: s.cagrPct >= 0 ? 'pos' : 'neg' },
+      { label: 'Max Drawdown', value: fmtPct(s.maxDrawdownPct, false), sub: `${s.maxDrawdownDays} séances max sous l'eau`, cls: 'neg' },
+      { label: 'Ratio de Sharpe', value: s.sharpeRatio.toFixed(2), sub: `Volatilité : ${s.volatilityPct.toFixed(2)}%`, cls: s.sharpeRatio >= 1 ? 'pos' : '' },
+      { label: 'Ordres / Frais', value: `${s.totalTrades}`, sub: `Total frais : ${fmtMoney(s.totalFees)}`, cls: '' },
+    ];
+
+    document.getElementById('kpi-cards').innerHTML = kpis.map(k => `
+      <div class="card">
+        <div class="card-label">${k.label}</div>
+        <div class="card-value ${k.cls}">${k.value}</div>
+        <div class="card-sub">${k.sub}</div>
+      </div>
+    `).join('');
+
+    const renderRow = (r) => `
+      <tr>
+        <td><strong>${r.strategyName}</strong></td>
+        <td>${fmtMoney(r.finalEquity)}</td>
+        <td class="${r.totalReturnPct >= 0 ? 'pos' : 'neg'}">${fmtPct(r.totalReturnPct)}</td>
+        <td>${fmtPct(r.cagrPct)}</td>
+        <td class="neg">${fmtPct(r.maxDrawdownPct, false)}</td>
+        <td>${r.volatilityPct.toFixed(2)}%</td>
+        <td>${r.sharpeRatio.toFixed(2)}</td>
+        <td>${r.totalTrades}</td>
+        <td>${r.closedTrades > 0 ? r.winRatePct.toFixed(1) + '%' : '—'}</td>
+        <td>${fmtMoney(r.totalFees)}</td>
+      </tr>
+    `;
+    document.getElementById('comparison-body').innerHTML = renderRow(s) + renderRow(b);
+
+    document.getElementById('trades-body').innerHTML = data.trades.length === 0
+      ? '<tr><td colspan="5" style="text-align:center;color:#94a3b8">Aucun ordre exécuté</td></tr>'
+      : data.trades.map(t => `
+        <tr>
+          <td>${t.date}</td>
+          <td><span class="badge ${t.side === 'BUY' ? 'badge-buy' : 'badge-sell'}">${t.side}</span></td>
+          <td>${t.quantity.toFixed(4)}</td>
+          <td>${fmtMoney(t.price)}</td>
+          <td>${fmtMoney(t.fee)}</td>
+        </tr>
+      `).join('');
+
+    const commonScales = {
+      x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(148,163,184,0.08)' } },
+      y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } }
+    };
+
+    new Chart(document.getElementById('equityChart'), {
+      type: 'line',
+      data: {
+        labels: data.dates,
+        datasets: [
+          {
+            label: s.strategyName,
+            data: data.strategyEquity,
+            borderColor: '#38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.12)',
+            borderWidth: 2,
+            pointRadius: 0,
+            fill: true,
+            tension: 0.15
+          },
+          {
+            label: b.strategyName,
+            data: data.benchmarkEquity,
+            borderColor: '#94a3b8',
+            borderDash: [6, 4],
+            borderWidth: 2,
+            pointRadius: 0,
+            fill: false,
+            tension: 0.15
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#f8fafc' } } },
+        scales: commonScales
+      }
+    });
+
+    new Chart(document.getElementById('drawdownChart'), {
+      type: 'line',
+      data: {
+        labels: data.dates,
+        datasets: [
+          {
+            label: `Drawdown (${s.strategyName})`,
+            data: data.strategyDrawdown,
+            borderColor: '#ef4444',
+            backgroundColor: 'rgba(239, 68, 68, 0.18)',
+            borderWidth: 1.8,
+            pointRadius: 0,
+            fill: true,
+            tension: 0.1
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: '#f8fafc' } } },
+        scales: {
+          ...commonScales,
+          y: { ...commonScales.y, max: 0, ticks: { color: '#94a3b8', callback: (v) => v + '%' } }
+        }
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,103 +1,273 @@
 package main
 
 import (
+	"flag"
 	"fmt"
-	"log"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/delpechtitouan/gobacktest/internal/engine"
 	"github.com/delpechtitouan/gobacktest/internal/metrics"
+	"github.com/delpechtitouan/gobacktest/internal/model"
+	"github.com/delpechtitouan/gobacktest/internal/report"
 	"github.com/delpechtitouan/gobacktest/internal/storage"
 	"github.com/delpechtitouan/gobacktest/internal/strategy"
 )
 
+const dateLayout = "2006-01-02"
+
 func main() {
-	// 1. Importer le CSV dans le cache SQLite
-	candles, err := storage.LoadCSV("testdata/sample.csv")
-	if err != nil {
-		log.Fatalf("Erreur chargement CSV : %v", err)
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
 	}
 
-	store, err := storage.NewSQLiteStore("gobacktest.db")
+	var err error
+	switch os.Args[1] {
+	case "import":
+		err = runImport(os.Args[2:])
+	case "run":
+		err = runBacktest(os.Args[2:])
+	case "-h", "--help", "help":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "Commande inconnue : %q\n\n", os.Args[1])
+		printUsage()
+		os.Exit(1)
+	}
+
 	if err != nil {
-		log.Fatalf("Erreur ouverture SQLite : %v", err)
+		fmt.Fprintf(os.Stderr, "Erreur : %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`GoBacktest — Moteur de backtesting boursier en Go
+
+Utilisation :
+  gobacktest <commande> [options]
+
+Commandes disponibles :
+  import    Importer des bougies OHLCV (fichier CSV ou Stooq) dans le cache SQLite
+  run       Exécuter un backtest et générer un rapport HTML interactif
+
+Exemples :
+  gobacktest import --symbol SPY --file testdata/sample.csv
+  gobacktest import --symbol SPY --fetch
+  gobacktest run --symbol SPY --strategy sma --short 50 --long 200 --out report.html`)
+}
+
+func runImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ExitOnError)
+	symbol := fs.String("symbol", "", "Nom du symbole à enregistrer en base (ex: SPY)")
+	filePath := fs.String("file", "", "Chemin vers un fichier CSV local")
+	fetch := fs.Bool("fetch", false, "Télécharger l'historique journalier depuis Stooq")
+	stooqTicker := fs.String("stooq", "", "Ticker Stooq personnalisé (par défaut : <symbol>.us)")
+	dbPath := fs.String("db", "gobacktest.db", "Chemin de la base SQLite")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cleanSymbol := strings.ToUpper(strings.TrimSpace(*symbol))
+	if cleanSymbol == "" {
+		return fmt.Errorf("le flag --symbol est obligatoire (ex: --symbol SPY)")
+	}
+	if *filePath == "" && !*fetch {
+		return fmt.Errorf("spécifie soit --file <chemin.csv>, soit --fetch")
+	}
+	if *filePath != "" && *fetch {
+		return fmt.Errorf("utilise soit --file, soit --fetch (pas les deux en même temps)")
+	}
+
+	var (
+		candles []model.Candle
+		err     error
+	)
+
+	if *fetch {
+		ticker := *stooqTicker
+		if ticker == "" {
+			ticker = strings.ToLower(cleanSymbol) + ".us"
+		}
+		fmt.Printf("Téléchargement de %s depuis Stooq (%s)...\n", cleanSymbol, ticker)
+		candles, err = storage.FetchStooq(ticker)
+	} else {
+		candles, err = storage.LoadCSV(*filePath)
+	}
+	if err != nil {
+		return err
+	}
+
+	store, err := storage.NewSQLiteStore(*dbPath)
+	if err != nil {
+		return err
 	}
 	defer store.Close()
 
-	if err := store.SaveCandles("SPY", candles); err != nil {
-		log.Fatalf("Erreur sauvegarde SQLite : %v", err)
+	if err := store.SaveCandles(cleanSymbol, candles); err != nil {
+		return err
 	}
-
-	from := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	to := time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC)
-	loaded, err := store.GetCandles("SPY", from, to)
-	if err != nil {
-		log.Fatalf("Erreur lecture SQLite : %v", err)
-	}
-
-	// 2. Préparer les stratégies à comparer
-	sma, err := strategy.NewSMACrossover(2, 5)
-	if err != nil {
-		log.Fatalf("Erreur création SMA : %v", err)
-	}
-	dca, err := strategy.NewDCA(5)
-	if err != nil {
-		log.Fatalf("Erreur création DCA : %v", err)
-	}
-
-	type runCase struct {
-		strat       strategy.Strategy
-		orderAmount float64
-	}
-
-	cases := []runCase{
-		{strat: strategy.NewBuyAndHold(), orderAmount: 0},
-		{strat: sma, orderAmount: 0},
-		{strat: dca, orderAmount: 3500},
-	}
-
-	// 3. Exécuter chaque simulation et afficher le tableau de métriques
-	const riskFreeRate = 0.02 // 2 % annuel
 
 	fmt.Printf(
-		"Backtest SPY (%d bougies | Capital : 10000.00 | Frais : 0.10%% | Slippage : 0.05%% | Rf : 2.0%%)\n\n",
-		len(loaded),
+		"Import OK : %d bougies enregistrées pour %s (%s -> %s) dans %s\n",
+		len(candles),
+		cleanSymbol,
+		candles[0].Date.Format(dateLayout),
+		candles[len(candles)-1].Date.Format(dateLayout),
+		*dbPath,
 	)
-	fmt.Printf(
-		"%-24s | %9s | %7s | %8s | %7s | %6s | %6s | %6s\n",
-		"Stratégie", "Final", "Perf", "MaxDD", "Vol", "Sharpe", "Trades", "Frais",
-	)
-	fmt.Println(strings.Repeat("-", 96))
+	return nil
+}
 
-	for _, tc := range cases {
-		eng, err := engine.New(engine.Config{
-			InitialCapital: 10000,
-			FeeRate:        0.001,
-			Slippage:       0.0005,
-			OrderAmount:    tc.orderAmount,
+func runBacktest(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	symbol := fs.String("symbol", "SPY", "Symbole à tester (présent dans le cache SQLite)")
+	stratName := fs.String("strategy", "sma", "Stratégie : buyhold, sma, dca")
+	shortPeriod := fs.Int("short", 50, "Période courte pour SMA")
+	longPeriod := fs.Int("long", 200, "Période longue pour SMA")
+	dcaInterval := fs.Int("interval", 20, "Intervalle en jours ouvrés pour DCA")
+	orderAmount := fs.Float64("order-amount", 0, "Montant par ordre (0 = tout le cash disponible)")
+	capital := fs.Float64("capital", 10000, "Capital initial")
+	feeRate := fs.Float64("fee", 0.001, "Taux de frais par ordre (ex: 0.001 = 0,1%)")
+	slippage := fs.Float64("slippage", 0.0005, "Slippage par ordre (ex: 0.0005 = 0,05%)")
+	riskFree := fs.Float64("risk-free", 0.02, "Taux sans risque annuel (ex: 0.02 = 2%)")
+	fromStr := fs.String("from", "2000-01-01", "Date de début (YYYY-MM-DD)")
+	toStr := fs.String("to", "2099-12-31", "Date de fin (YYYY-MM-DD)")
+	dbPath := fs.String("db", "gobacktest.db", "Chemin de la base SQLite")
+	outPath := fs.String("out", "report.html", "Fichier HTML de sortie (laisser vide pour désactiver)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	fromDate, err := time.Parse(dateLayout, *fromStr)
+	if err != nil {
+		return fmt.Errorf("date --from invalide %q : %w", *fromStr, err)
+	}
+	toDate, err := time.Parse(dateLayout, *toStr)
+	if err != nil {
+		return fmt.Errorf("date --to invalide %q : %w", *toStr, err)
+	}
+
+	strat, err := buildStrategy(*stratName, *shortPeriod, *longPeriod, *dcaInterval)
+	if err != nil {
+		return err
+	}
+
+	store, err := storage.NewSQLiteStore(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	cleanSymbol := strings.ToUpper(strings.TrimSpace(*symbol))
+	candles, err := store.GetCandles(cleanSymbol, fromDate, toDate)
+	if err != nil {
+		return err
+	}
+	if len(candles) < 2 {
+		return fmt.Errorf("pas assez de données pour %s entre %s et %s (lance d'abord 'gobacktest import')", cleanSymbol, *fromStr, *toStr)
+	}
+
+	// 1. Simulation de la stratégie choisie
+	stratEngine, err := engine.New(engine.Config{
+		InitialCapital: *capital,
+		FeeRate:        *feeRate,
+		Slippage:       *slippage,
+		OrderAmount:    *orderAmount,
+	})
+	if err != nil {
+		return err
+	}
+	stratRes, err := stratEngine.Run(candles, strat)
+	if err != nil {
+		return err
+	}
+	stratReport := metrics.Calculate(stratRes, *riskFree)
+
+	// 2. Simulation du benchmark Buy & Hold sur la même période (toujours all-in)
+	benchEngine, err := engine.New(engine.Config{
+		InitialCapital: *capital,
+		FeeRate:        *feeRate,
+		Slippage:       *slippage,
+	})
+	if err != nil {
+		return err
+	}
+	benchRes, err := benchEngine.Run(candles, strategy.NewBuyAndHold())
+	if err != nil {
+		return err
+	}
+	benchReport := metrics.Calculate(benchRes, *riskFree)
+
+	// 3. Affichage console
+	fmt.Printf(
+		"\nBacktest %s | %s -> %s (%d séances) | Capital : %.2f | Frais : %.2f%% | Slippage : %.2f%%\n\n",
+		cleanSymbol,
+		candles[0].Date.Format(dateLayout),
+		candles[len(candles)-1].Date.Format(dateLayout),
+		len(candles),
+		*capital,
+		*feeRate*100,
+		*slippage*100,
+	)
+	printComparisonTable(stratReport, benchReport)
+
+	// 4. Génération du rapport HTML interactif
+	if *outPath != "" {
+		err := report.GenerateHTML(*outPath, report.Input{
+			Symbol:          cleanSymbol,
+			StrategyResult:  stratRes,
+			StrategyReport:  stratReport,
+			BenchmarkResult: benchRes,
+			BenchmarkReport: benchReport,
+			FeeRate:         *feeRate,
+			Slippage:        *slippage,
 		})
 		if err != nil {
-			log.Fatalf("Erreur création moteur : %v", err)
+			return err
 		}
+		fmt.Printf("\nRapport HTML généré : %s\n", *outPath)
+	}
 
-		res, err := eng.Run(loaded, tc.strat)
-		if err != nil {
-			log.Fatalf("Erreur simulation %s : %v", tc.strat.Name(), err)
-		}
+	return nil
+}
 
-		rep := metrics.Calculate(res, riskFreeRate)
+func buildStrategy(name string, shortPeriod, longPeriod, dcaInterval int) (strategy.Strategy, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "buyhold", "buy_and_hold":
+		return strategy.NewBuyAndHold(), nil
+	case "sma":
+		return strategy.NewSMACrossover(shortPeriod, longPeriod)
+	case "dca":
+		return strategy.NewDCA(dcaInterval)
+	default:
+		return nil, fmt.Errorf("stratégie inconnue %q (valeurs possibles : buyhold, sma, dca)", name)
+	}
+}
 
+func printComparisonTable(reports ...metrics.Report) {
+	fmt.Printf(
+		"%-24s | %10s | %8s | %8s | %8s | %7s | %6s | %6s\n",
+		"Stratégie", "Final", "Perf", "CAGR", "MaxDD", "Vol", "Sharpe", "Trades",
+	)
+	fmt.Println(strings.Repeat("-", 102))
+
+	for _, r := range reports {
 		fmt.Printf(
-			"%-24s | %9.2f | %+6.2f%% | %7.2f%% | %6.2f%% | %6.2f | %6d | %6.2f\n",
-			rep.StrategyName,
-			rep.FinalEquity,
-			rep.TotalReturnPct,
-			rep.MaxDrawdownPct,
-			rep.VolatilityPct,
-			rep.SharpeRatio,
-			rep.TotalTrades,
-			rep.TotalFees,
+			"%-24s | %10.2f | %+7.2f%% | %+7.2f%% | %7.2f%% | %6.2f%% | %6.2f | %6d\n",
+			r.StrategyName,
+			r.FinalEquity,
+			r.TotalReturnPct,
+			r.CAGRPct,
+			r.MaxDrawdownPct,
+			r.VolatilityPct,
+			r.SharpeRatio,
+			r.TotalTrades,
 		)
 	}
 }
