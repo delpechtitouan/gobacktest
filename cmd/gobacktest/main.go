@@ -62,10 +62,10 @@ Exemples :
 
 func runImport(args []string) error {
 	fs := flag.NewFlagSet("import", flag.ExitOnError)
-	symbol := fs.String("symbol", "", "Nom du symbole à enregistrer en base (ex: SPY)")
+	symbol := fs.String("symbol", "", "Nom du symbole à enregistrer en base (ex: SPY, AAPL, CW8.PA)")
 	filePath := fs.String("file", "", "Chemin vers un fichier CSV local")
-	fetch := fs.Bool("fetch", false, "Télécharger l'historique journalier depuis Stooq")
-	stooqTicker := fs.String("stooq", "", "Ticker Stooq personnalisé (par défaut : <symbol>.us)")
+	fetch := fs.Bool("fetch", false, "Télécharger l'historique journalier depuis Yahoo Finance")
+	fetchRange := fs.String("range", "10y", "Période à télécharger depuis Yahoo Finance (ex: 1y, 5y, 10y, max)")
 	dbPath := fs.String("db", "gobacktest.db", "Chemin de la base SQLite")
 
 	if err := fs.Parse(args); err != nil {
@@ -89,12 +89,8 @@ func runImport(args []string) error {
 	)
 
 	if *fetch {
-		ticker := *stooqTicker
-		if ticker == "" {
-			ticker = strings.ToLower(cleanSymbol) + ".us"
-		}
-		fmt.Printf("Téléchargement de %s depuis Stooq (%s)...\n", cleanSymbol, ticker)
-		candles, err = storage.FetchStooq(ticker)
+		fmt.Printf("Téléchargement de %s depuis Yahoo Finance (période : %s)...\n", cleanSymbol, *fetchRange)
+		candles, err = storage.FetchYahoo(cleanSymbol, *fetchRange)
 	} else {
 		candles, err = storage.LoadCSV(*filePath)
 	}
