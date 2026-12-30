@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/delpechtitouan/gobacktest/internal/engine"
+	"github.com/delpechtitouan/gobacktest/internal/metrics"
 	"github.com/delpechtitouan/gobacktest/internal/storage"
 	"github.com/delpechtitouan/gobacktest/internal/strategy"
 )
@@ -55,8 +57,18 @@ func main() {
 		{strat: dca, orderAmount: 3500},
 	}
 
-	// 3. Exécuter chaque simulation
-	fmt.Printf("Backtest SPY (%d bougies | Capital initial : 10000.00 | Frais : 0.10%% | Slippage : 0.05%%)\n\n", len(loaded))
+	// 3. Exécuter chaque simulation et afficher le tableau de métriques
+	const riskFreeRate = 0.02 // 2 % annuel
+
+	fmt.Printf(
+		"Backtest SPY (%d bougies | Capital : 10000.00 | Frais : 0.10%% | Slippage : 0.05%% | Rf : 2.0%%)\n\n",
+		len(loaded),
+	)
+	fmt.Printf(
+		"%-24s | %9s | %7s | %8s | %7s | %6s | %6s | %6s\n",
+		"Stratégie", "Final", "Perf", "MaxDD", "Vol", "Sharpe", "Trades", "Frais",
+	)
+	fmt.Println(strings.Repeat("-", 96))
 
 	for _, tc := range cases {
 		eng, err := engine.New(engine.Config{
@@ -74,13 +86,18 @@ func main() {
 			log.Fatalf("Erreur simulation %s : %v", tc.strat.Name(), err)
 		}
 
-		returnPct := ((res.FinalEquity - res.InitialCapital) / res.InitialCapital) * 100
+		rep := metrics.Calculate(res, riskFreeRate)
+
 		fmt.Printf(
-			"%-25s | Final : %9.2f | Perf : %+6.2f%% | Trades : %d\n",
-			res.StrategyName,
-			res.FinalEquity,
-			returnPct,
-			len(res.Trades),
+			"%-24s | %9.2f | %+6.2f%% | %7.2f%% | %6.2f%% | %6.2f | %6d | %6.2f\n",
+			rep.StrategyName,
+			rep.FinalEquity,
+			rep.TotalReturnPct,
+			rep.MaxDrawdownPct,
+			rep.VolatilityPct,
+			rep.SharpeRatio,
+			rep.TotalTrades,
+			rep.TotalFees,
 		)
 	}
 }
